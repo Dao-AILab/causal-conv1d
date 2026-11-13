@@ -147,7 +147,9 @@ void causal_conv1d_bwd_kernel(ConvParamsBwd params) {
                 } else {
                     #pragma unroll
                     for (int i = 0; i < kNElts; ++i) {
-                        if (chunk * kChunkSize + i < params.seqlen) { x_vals_load[i] = x[-kNElts + i]; }
+                        // The tail of the previous chunk is always in range when chunk > 0, even if the
+                        // current (final) chunk has fewer than kNElts elements.
+                        x_vals_load[i] = x[-kNElts + i];
                     }
                 }
             }
