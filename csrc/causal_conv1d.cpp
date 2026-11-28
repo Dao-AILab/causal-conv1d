@@ -393,14 +393,14 @@ causal_conv1d_bwd(const at::Tensor &x,
 
     if (deterministic) {
         if (!is_channel_last) {
-            dweight_workspace = at::zeros({batch_size, dim, width},
+            dweight_workspace = at::empty({batch_size, dim, width},
                 at::TensorOptions().dtype(at::kFloat).device(x.device()));
             params.dweight_workspace_ptr = dweight_workspace.data_ptr();
             params.dweight_workspace_batch_stride = dweight_workspace.stride(0);
             params.dweight_workspace_dim_stride = dweight_workspace.stride(1);
 
             if (dbias_.has_value()) {
-                dbias_workspace = at::zeros({batch_size, dim},
+                dbias_workspace = at::empty({batch_size, dim},
                     at::TensorOptions().dtype(at::kFloat).device(x.device()));
                 params.dbias_workspace_ptr = dbias_workspace.data_ptr();
                 params.dbias_workspace_batch_stride = dbias_workspace.stride(0);
@@ -412,14 +412,14 @@ causal_conv1d_bwd(const at::Tensor &x,
             const int kChunkSizeL = seqlen <= 128 ? 64 : 128;
             const int n_chunks_L = (seqlen + kChunkSizeL - 1) / kChunkSizeL;
 
-            dweight_workspace = at::zeros({batch_size, n_chunks_L, dim, width},
+            dweight_workspace = at::empty({batch_size, n_chunks_L, dim, width},
                 at::TensorOptions().dtype(at::kFloat).device(x.device()));
             params.dweight_workspace_ptr = dweight_workspace.data_ptr();
             params.dweight_workspace_batch_stride = dweight_workspace.stride(0);
             params.dweight_workspace_dim_stride = dweight_workspace.stride(2);
 
             if (dbias_.has_value()) {
-                dbias_workspace = at::zeros({batch_size, n_chunks_L, dim},
+                dbias_workspace = at::empty({batch_size, n_chunks_L, dim},
                     at::TensorOptions().dtype(at::kFloat).device(x.device()));
                 params.dbias_workspace_ptr = dbias_workspace.data_ptr();
                 params.dbias_workspace_batch_stride = dbias_workspace.stride(0);
