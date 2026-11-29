@@ -536,7 +536,7 @@ def test_causal_conv1d_varlen_initial_states(
         rtol, atol = 1e-2, 5e-2
     rtolw, atolw = 1e-3, 1e-3
     torch.random.manual_seed(seqlen + width)
-    batch, dim = 2, 64
+    batch, dim = 3, 64
     x = (
         torch.randn(batch, seqlen, dim + 16, device=device, dtype=itype)[
             :, :, :dim
@@ -557,7 +557,7 @@ def test_causal_conv1d_varlen_initial_states(
         .transpose(1, 2)
         .requires_grad_()
     )
-    first_fragment_lengths = [max(1, width - 2), width]
+    first_fragment_lengths = [max(1, width - 2), width, width]
     seq_idx = torch.stack(
         [
             torch.cat(
@@ -579,6 +579,9 @@ def test_causal_conv1d_varlen_initial_states(
             for b, first_fragment_len in enumerate(first_fragment_lengths)
         ]
     )
+
+    seq_idx[2, -width:] = -1
+    seq_idx[2, :1] = -1
 
     x_ref = x.detach().clone().requires_grad_()
     weight_ref = weight.detach().clone().requires_grad_()

@@ -489,7 +489,8 @@ void causal_conv1d_channellast_bwd_kernel(ConvParamsBwd params) {
             if constexpr (!kHasSeqIdx) {
                 dweight_vals[w] += x_vals[i + w] * dout_vals[i];
             } else {
-                dweight_vals[w] += seq_idx_thread[i + w] == seq_idx_thread[kWidth - 1 + i] ? x_vals[i + w] * dout_vals[i] : 0.f;
+                const int seq_idx_cur = seq_idx_thread[kWidth - 1 + i];
+                dweight_vals[w] += seq_idx_cur >= 0 && seq_idx_thread[i + w] == seq_idx_cur ? x_vals[i + w] * dout_vals[i] : 0.f;
             }
         }
         dweight_vals[w] = Allreduce<kNThreadsPerRow>::run(dweight_vals[w], sum_op);
@@ -508,7 +509,9 @@ void causal_conv1d_channellast_bwd_kernel(ConvParamsBwd params) {
 
     if (params.bias_ptr != nullptr) {
         float dbias_val = 0.f;
-        for (int i = 0; i < kLPerThread; ++i) { dbias_val += dout_vals[i]; }
+        for (int i = 0; i < kLPerThread; ++i) {
+            if (!kHasSeqIdx || seq_idx_thread[kWidth - 1 + i] >= 0) { dbias_val += dout_vals[i]; }
+        }
         dbias_val = Allreduce<kNThreadsPerRow>::run(dbias_val, sum_op);
         if (col_idx == 0 && chunk_c_id * kChunkSizeC + row_idx < params.dim) {
             if constexpr (kDeterministic) {
@@ -531,7 +534,7 @@ void causal_conv1d_channellast_bwd_kernel(ConvParamsBwd params) {
             if constexpr (!kHasSeqIdx) {
                 dx_vals[i] += weight_vals[kWidth - 1 - w] * dout_vals[i + w];
             } else {
-                dx_vals[i] += seq_idx_thread[kWidth - 1 + i + w] == seq_idx_cur ? weight_vals[kWidth - 1 - w] * dout_vals[i + w] : 0.f;
+                dx_vals[i] += seq_idx_cur >= 0 && seq_idx_thread[kWidth - 1 + i + w] == seq_idx_cur ? weight_vals[kWidth - 1 - w] * dout_vals[i + w] : 0.f;
             }
         }
         // if (dfinal_states != nullptr) {
@@ -555,7 +558,7 @@ void causal_conv1d_channellast_bwd_kernel(ConvParamsBwd params) {
                     if constexpr (!kHasSeqIdx) {
                         dxinit_vals[i] += weight_vals[kWidth - 1 - w] * dout_vals[i + w - (kWidth - 1)];
                     } else {
-                        dxinit_vals[i] += seq_idx_thread[i] == seq_idx_thread[i + w]
+                        dxinit_vals[i] += seq_idx_thread[i] >= 0 && seq_idx_thread[i] == seq_idx_thread[i + w]
                             ? weight_vals[kWidth - 1 - w] * dout_vals[i + w - (kWidth - 1)]
                             : 0.f;
                     }
