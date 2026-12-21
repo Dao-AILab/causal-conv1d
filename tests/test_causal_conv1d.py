@@ -770,3 +770,75 @@ def test_causal_conv1d_bwd_default_mode_is_not_reproducible(channel_last: bool, 
             pytest.xfail("Did not observe nondeterminism in default mode (may be GPU/runtime dependent).")
     finally:
         torch.use_deterministic_algorithms(old)
+
+
+def _require_free_gpu_memory(gib):
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    free, _ = torch.cuda.mem_get_info()
+    if free < gib * 2**30:
+        pytest.skip(f"needs {gib} GiB of free GPU memory, {free / 2**30:.1f} GiB free")
+
+
+@pytest.mark.parametrize("channel_last", [False, True])
+def test_causal_conv1d_large_offsets(channel_last, monkeypatch):
+    # x is a view whose element offsets pass 2**32, as happens when x is a column slice of a
+    # wide fused projection (time stride = projection width). Offsets computed in 32 bits wrap
+    # and the kernel silently reads the wrong inputs. A large stride and a short sequence keep
+    # the compute tiny; the allocation still has to exceed 2**32 elements (about 8 GiB in bf16).
+    _require_free_gpu_memory(10)
+    torch.random.manual_seed(0)
+    device, itype, width = "cuda", torch.bfloat16, 4
+    if channel_last:
+        # Time stride 2**22: the L-chunk starting at row 1024 begins at offset 2**32. x starts a
+        # few rows into the buffer so that a wrapped offset minus the (width - 1) rows the kernel
+        # reads before a chunk still lies inside the allocation.
+        dim, seqlen, row, pad = 64, 1088, 2**22, 4
+        buf = torch.empty((pad + seqlen) * row, device=device, dtype=itype)
+        x = buf.view(pad + seqlen, row)[pad:, :dim].t().unsqueeze(0)
+        assert x.stride(1) == 1 and (seqlen - 1) * x.stride(2) >= 2**32
+    else:
+        # Channel stride 2**27: channel 32 begins at offset 2**32.
+        dim, seqlen, row, pad = 33, 256, 2**27, 1
+        buf = torch.empty((pad + dim) * row, device=device, dtype=itype)
+        x = buf.view(pad + dim, row)[pad:, :seqlen].unsqueeze(0)
+        assert x.stride(2) == 1 and (dim - 1) * x.stride(1) >= 2**32
+    x.normal_()
+    x_ref = x.transpose(1, 2).contiguous().transpose(1, 2) if channel_last else x.contiguous()
+    assert x_ref.stride() != x.stride() and torch.equal(x_ref, x)
+    weight = torch.randn(dim, width, device=device, dtype=torch.float32)
+    bias = torch.randn(dim, device=device, dtype=torch.float32)
+    dout = torch.randn_like(x_ref)
+    monkeypatch.setenv("CAUSAL_CONV1D_DETERMINISTIC", "1")
+
+    def run(inp):
+        inp = inp.detach().requires_grad_()
+        w = weight.detach().clone().requires_grad_()
+        b = bias.detach().clone().requires_grad_()
+        out = causal_conv1d_fn(inp, w, b, activation="silu")
+        out.backward(dout)
+        return out.detach(), inp.grad, w.grad, b.grad
+
+    results, results_ref = run(x), run(x_ref)
+    names = ["out", "dx", "dweight", "dbias"]
+    differ = [name for name, a, b in zip(names, results, results_ref) if not torch.equal(a, b)]
+    assert not differ, f"differ from the dense run: {differ}"
+
+
+def test_causal_conv1d_varlen_states_large_offsets():
+    # Same overflow in the Triton varlen-states kernel: rows * stride_x_seqlen is a signed
+    # 32-bit product. A guard placed before x inside the same allocation catches the
+    # wrapped (negative) offsets, so a broken kernel fails the comparison instead of faulting.
+    _require_free_gpu_memory(10)
+    torch.random.manual_seed(0)
+    device, itype = "cuda", torch.bfloat16
+    guard, total_tokens, dim, row, state_len = 2**31 + 2**20, 160, 64, 2**24, 4
+    buf = torch.empty(guard + total_tokens * row, device=device, dtype=itype)
+    buf[:guard].fill_(7.0)
+    x = buf[guard:].view(total_tokens, row)[:, :dim]
+    x.normal_()
+    assert (total_tokens - 1) * x.stride(0) > 2**31 - 1
+    cu_seqlens = torch.tensor([0, 100, total_tokens], device=device, dtype=torch.int32)
+    states = causal_conv1d_varlen_states(x, cu_seqlens, state_len)
+    states_ref = causal_conv1d_varlen_states_ref(x, cu_seqlens, state_len)
+    assert torch.equal(states, states_ref)
