@@ -770,3 +770,27 @@ def test_causal_conv1d_bwd_default_mode_is_not_reproducible(channel_last: bool, 
             pytest.xfail("Did not observe nondeterminism in default mode (may be GPU/runtime dependent).")
     finally:
         torch.use_deterministic_algorithms(old)
+
+
+@pytest.mark.parametrize("itype", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("width", [2, 3, 4])
+@pytest.mark.parametrize("seqlen", [1025, 2049])
+def test_causal_conv1d_silu_bwd_short_final_chunk(seqlen, width, itype):
+    """Channel-first SiLU backward when the final chunk has fewer than kNElts elements."""
+    device = "cuda"
+    rtol, atol = (3e-4, 1e-3) if itype == torch.float32 else (3e-2, 1e-1)
+    batch, dim = 2, 64
+    torch.manual_seed(0)
+    x = torch.randn(batch, dim, seqlen, device=device, dtype=itype, requires_grad=True)
+    weight = torch.randn(dim, width, device=device, dtype=torch.float32, requires_grad=True)
+    bias = torch.randn(dim, device=device, dtype=torch.float32, requires_grad=True)
+    g = torch.randn_like(x)
+    causal_conv1d_fn(x, weight, bias, activation="silu").backward(g)
+
+    x_ref, weight_ref, bias_ref = (t.detach().float().requires_grad_() for t in (x, weight, bias))
+    out_ref = F.conv1d(x_ref, weight_ref.unsqueeze(1), bias_ref, padding=width - 1, groups=dim)[..., :seqlen]
+    F.silu(out_ref).backward(g.float())
+
+    assert torch.allclose(x.grad.float(), x_ref.grad, rtol=rtol, atol=atol)
+    assert torch.allclose(weight.grad, weight_ref.grad, rtol=rtol, atol=atol)
+    assert torch.allclose(bias.grad, bias_ref.grad, rtol=rtol, atol=atol)
